@@ -74,13 +74,15 @@ def forecastable_pairs() -> set[tuple[str, str]]:
 def future_months() -> list[str]:
     observed_end = history().latest_global_date
     now_month = this_calendar_month()
-    # Show only the next 12 complete calendar months, not the first 12 after stale data.
+    # Show the next calendar months that the trained model actually supports.
+    # A shrinking window must not hide all remaining valid forecasts.
     first_target = shift_month(now_month, 1)
-    last_target = shift_month(first_target, 11)
     supported_end = shift_month(observed_end, MAX_HORIZON)
-    if last_target > supported_end:
-        return []
-    return [shift_month(first_target, i).strftime("%Y-%m") for i in range(12)]
+    return [
+        target.strftime("%Y-%m")
+        for i in range(12)
+        if (target := shift_month(first_target, i)) <= supported_end
+    ]
 
 
 @app.get("/health")
@@ -122,7 +124,7 @@ def predict(req: PredictionRequest):
         raise HTTPException(422, "Invalid month; expected YYYY-MM")
     allowed = future_months()
     if req.month not in allowed:
-        raise HTTPException(422, "Choose a month in the next 12 calendar months. Update the model and market data if the forecast window is unavailable.")
+        raise HTTPException(422, "Choose one of the currently available forecast months. Update the model and market data when the forecast window expires.")
 
     origin = h.latest_global_date
     features = [h.features(*pair, origin, horizon) for horizon in range(1, MAX_HORIZON + 1)]
@@ -157,7 +159,7 @@ def predict(req: PredictionRequest):
             "illustrative_error_band": True,
         })
 
-    # Return the 12 months users can choose, while retaining the correct origin horizon.
+    # Return only supported future months, retaining their true origin horizons.
     allowed_set = set(allowed)
     outlook = [row for row in outlook if row["month"] in allowed_set]
     selected = next(x for x in outlook if x["month"] == req.month)
